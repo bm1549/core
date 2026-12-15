@@ -187,14 +187,16 @@ async def test_options_flow(hass: HomeAssistant) -> None:
 
 
 async def test_options_flow_apm(hass: HomeAssistant) -> None:
-    """Test enabling traces and profiling in the options flow."""
+    """Test enabling traces, profiling and logs in the options flow."""
     mock_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_DATA, options=MOCK_OPTIONS)
     mock_entry.add_to_hass(hass)
     new_options = {
         **MOCK_OPTIONS,
         "traces": True,
         "profiling": True,
+        "logs": True,
         "apm_port": 9126,
+        "logs_port": 11518,
         "env": "home",
     }
 

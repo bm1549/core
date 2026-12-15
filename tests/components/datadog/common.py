@@ -17,7 +17,9 @@ MOCK_CONFIG = {**MOCK_DATA, **MOCK_OPTIONS}
 DEFAULT_APM_OPTIONS = {
     "traces": False,
     "profiling": False,
+    "logs": False,
     "apm_port": 8126,
+    "logs_port": 10518,
     "env": "",
 }
 

@@ -1,0 +1,160 @@
+"""Tests for forwarding logs to the Datadog Agent."""
+
+import asyncio
+from collections.abc import AsyncGenerator, Generator
+import json
+import logging
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from pytest_homeassistant.common import MockConfigEntry
+
+from homeassistant.components.datadog.const import DOMAIN
+from homeassistant.core import HomeAssistant
+
+from .common import MOCK_OPTIONS
+
+_LOGGER = logging.getLogger("tests.datadog.forwarded")
+
+
+class LogListener:
+    """A TCP log listener that collects the JSON lines it receives."""
+
+    def __init__(self) -> None:
+        """Initialize."""
+        self.lines: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.port = 0
+
+    async def handle(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        """Queue every line from a connection."""
+        while line := await reader.readline():
+            self.lines.put_nowait(json.loads(line))
+        writer.close()
+
+    async def next_from(self, logger_name: str) -> dict[str, Any]:
+        """Return the next line logged by the given logger."""
+        async with asyncio.timeout(5):
+            while (line := await self.lines.get())["logger"]["name"] != logger_name:
+                pass
+        return line
+
+
+def _fail() -> None:
+    raise ValueError("bad value")
+
+
+@pytest.fixture(autouse=True)
+def mock_dogstatsd() -> Generator[None]:
+    """Keep the metrics client off the network."""
+    with patch("homeassistant.components.datadog.DogStatsd"):
+        yield
+
+
+@pytest.fixture
+async def listener(socket_enabled: None) -> AsyncGenerator[LogListener]:
+    """Run a log listener on a free local port."""
+    log_listener = LogListener()
+    server = await asyncio.start_server(log_listener.handle, "127.0.0.1", 0)
+    log_listener.port = server.sockets[0].getsockname()[1]
+    yield log_listener
+    server.close()
+
+
+@pytest.fixture
+async def entry(hass: HomeAssistant, listener: LogListener) -> MockConfigEntry:
+    """Set up an entry that forwards logs to the listener."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"host": "127.0.0.1", "port": 8125},
+        options={**MOCK_OPTIONS, "logs": True, "logs_port": listener.port},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_forwards_log(
+    hass: HomeAssistant, entry: MockConfigEntry, listener: LogListener
+) -> None:
+    """Test a record arrives as a JSON line with Datadog's standard attributes."""
+    _LOGGER.warning("Disk %s is full", "sda")
+
+    line = await listener.next_from(_LOGGER.name)
+
+    assert line["status"] == "warning"
+    assert line["message"] == "Disk sda is full"
+    assert line["logger"]["thread_name"] == "MainThread"
+    assert isinstance(line["timestamp"], int)
+    assert "error" not in line
+    assert not any(key.startswith("dd.") for key in line)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_forwards_exception(
+    hass: HomeAssistant, entry: MockConfigEntry, listener: LogListener
+) -> None:
+    """Test an exception is sent as Datadog error attributes."""
+    try:
+        _fail()
+    except ValueError:
+        _LOGGER.exception("Update failed")
+
+    line = await listener.next_from(_LOGGER.name)
+
+    assert line["status"] == "error"
+    assert line["message"] == "Update failed"
+    assert line["error"]["kind"] == "ValueError"
+    assert line["error"]["message"] == "bad value"
+    assert 'raise ValueError("bad value")' in line["error"]["stack"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_forwards_trace_correlation(
+    hass: HomeAssistant, entry: MockConfigEntry, listener: LogListener
+) -> None:
+    """Test the trace context ddtrace's log injection adds is sent along."""
+    _LOGGER.warning(
+        "In a span",
+        extra={"dd.trace_id": "6981e9ec00000000a1b2c3d4e5f60718", "dd.span_id": "42"},
+    )
+
+    line = await listener.next_from(_LOGGER.name)
+
+    assert line["dd.trace_id"] == "6981e9ec00000000a1b2c3d4e5f60718"
+    assert line["dd.span_id"] == "42"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_stops_on_unload(
+    hass: HomeAssistant, entry: MockConfigEntry, listener: LogListener
+) -> None:
+    """Test records logged after unload are not forwarded."""
+    _LOGGER.warning("Before")
+    assert (await listener.next_from(_LOGGER.name))["message"] == "Before"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    _LOGGER.warning("After")
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.5):
+            await listener.next_from(_LOGGER.name)
+
+
+@pytest.mark.usefixtures("socket_enabled")
+async def test_agent_unreachable(hass: HomeAssistant) -> None:
+    """Test logging keeps working while the listener is down."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"host": "127.0.0.1", "port": 8125},
+        options={**MOCK_OPTIONS, "logs": True, "logs_port": 1},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    _LOGGER.warning("Nobody is listening")
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
