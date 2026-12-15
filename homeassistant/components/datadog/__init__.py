@@ -16,7 +16,19 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv, state as state_helper
 
-from .const import CONF_RATE, DOMAIN
+from .apm import DatadogApm, load_ddtrace
+from .const import (
+    CONF_APM_PORT,
+    CONF_ENV,
+    CONF_PROFILING,
+    CONF_RATE,
+    CONF_TRACES,
+    DEFAULT_APM_PORT,
+    DEFAULT_ENV,
+    DEFAULT_PROFILING,
+    DEFAULT_TRACES,
+    DOMAIN,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +95,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> N
     entry.async_on_unload(
         hass.bus.async_listen(EVENT_STATE_CHANGED, state_changed_listener)
     )
+
+    traces = options.get(CONF_TRACES, DEFAULT_TRACES)
+    profiling = options.get(CONF_PROFILING, DEFAULT_PROFILING)
+    if traces or profiling:
+        try:
+            await hass.async_add_import_executor_job(
+                load_ddtrace,
+                host,
+                options.get(CONF_APM_PORT, DEFAULT_APM_PORT),
+                options.get(CONF_ENV, DEFAULT_ENV),
+            )
+        except ImportError:
+            _LOGGER.exception("Unable to load ddtrace; traces and profiles are off")
+            traces = profiling = False
+    if traces or profiling:
+        apm = DatadogApm(traces=traces, profiling=profiling)
+        await hass.async_add_executor_job(apm.start)
+
+        async def _stop_apm() -> None:
+            await hass.async_add_executor_job(apm.stop)
+
+        entry.async_on_unload(_stop_apm)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> None:
