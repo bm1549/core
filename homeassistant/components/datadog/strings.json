@@ -36,12 +36,20 @@
     "step": {
       "init": {
         "data": {
+          "apm_port": "APM port",
+          "env": "Environment",
           "prefix": "[%key:component::datadog::config::step::user::data::prefix%]",
-          "rate": "[%key:component::datadog::config::step::user::data::rate%]"
+          "profiling": "Send profiles",
+          "rate": "[%key:component::datadog::config::step::user::data::rate%]",
+          "traces": "Send traces"
         },
         "data_description": {
+          "apm_port": "Port the Datadog Agent receives traces and profiles on. Changes apply after a restart.",
+          "env": "Environment tag for traces and profiles. Changes apply after a restart.",
           "prefix": "[%key:component::datadog::config::step::user::data_description::prefix%]",
-          "rate": "[%key:component::datadog::config::step::user::data_description::rate%]"
+          "profiling": "Continuously profile Home Assistant's CPU and memory use with ddtrace.",
+          "rate": "[%key:component::datadog::config::step::user::data_description::rate%]",
+          "traces": "Trace Home Assistant's outgoing HTTP requests with ddtrace."
         },
         "description": "Update the Datadog configuration."
       }
