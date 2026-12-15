@@ -1,6 +1,8 @@
 """Support for sending data to Datadog."""
 
+from datetime import timedelta
 import logging
+from typing import Any
 
 from datadog import DogStatsd, initialize
 
@@ -11,10 +13,13 @@ from homeassistant.const import (
     CONF_PREFIX,
     EVENT_LOGBOOK_ENTRY,
     EVENT_STATE_CHANGED,
+    KEY_DATA_LOGGING,
     STATE_UNKNOWN,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv, state as state_helper
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 
 from .apm import DatadogApm, load_ddtrace
 from .const import (
@@ -33,11 +38,14 @@ from .const import (
     DEFAULT_TRACES,
     DOMAIN,
 )
-from .logs import DatadogLogForwarder
+from .logs import FAULT_LOG_FILENAME, DatadogLogForwarder, read_backfill
 
 _LOGGER = logging.getLogger(__name__)
 
 type DatadogConfigEntry = ConfigEntry[DogStatsd]
+
+LOGS_STORAGE_VERSION = 1
+LOGS_SAVE_INTERVAL = timedelta(seconds=10)
 
 CONFIG_SCHEMA = cv.removed(DOMAIN, raise_if_present=False)
 
@@ -124,15 +132,55 @@ async def async_setup_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> N
         entry.async_on_unload(_stop_apm)
 
     if options.get(CONF_LOGS, DEFAULT_LOGS):
-        forwarder = DatadogLogForwarder(
-            host, options.get(CONF_LOGS_PORT, DEFAULT_LOGS_PORT)
+        await _async_start_logs(hass, entry, host)
+
+
+def _logs_store(
+    hass: HomeAssistant, entry: DatadogConfigEntry
+) -> Store[dict[str, Any]]:
+    return Store(hass, LOGS_STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.logs")
+
+
+async def _async_start_logs(
+    hass: HomeAssistant, entry: DatadogConfigEntry, host: str
+) -> None:
+    """Forward logs, first sending what was logged while nothing forwarded them."""
+    store = _logs_store(hass, entry)
+    last_sent_ms = ((await store.async_load()) or {}).get("last_sent_ms")
+    forwarder = DatadogLogForwarder(
+        host, entry.options.get(CONF_LOGS_PORT, DEFAULT_LOGS_PORT), last_sent_ms
+    )
+    started_ms = forwarder.start()
+    forwarder.send_backfill(
+        await hass.async_add_executor_job(
+            read_backfill,
+            hass.data.get(KEY_DATA_LOGGING),
+            hass.config.path(FAULT_LOG_FILENAME),
+            last_sent_ms,
+            started_ms,
         )
-        forwarder.start()
+    )
 
-        async def _stop_logs() -> None:
-            await hass.async_add_executor_job(forwarder.stop)
+    def _cursor() -> dict[str, Any]:
+        return {"last_sent_ms": forwarder.last_sent_ms}
 
-        entry.async_on_unload(_stop_logs)
+    @callback
+    def _save_cursor(*_: Any) -> None:
+        # Delayed saves are also flushed when Home Assistant stops.
+        if forwarder.last_sent_ms is not None:
+            store.async_delay_save(_cursor, LOGS_SAVE_INTERVAL.total_seconds())
+
+    _save_cursor()
+    entry.async_on_unload(
+        async_track_time_interval(hass, _save_cursor, LOGS_SAVE_INTERVAL)
+    )
+
+    async def _stop_logs() -> None:
+        await hass.async_add_executor_job(forwarder.stop)
+        if forwarder.last_sent_ms is not None:
+            await store.async_save(_cursor())
+
+    entry.async_on_unload(_stop_logs)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> None:
@@ -140,3 +188,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> 
     runtime = entry.runtime_data
     runtime.flush()
     runtime.close_socket()
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> None:
+    """Remove the stored log forwarding position."""
+    await _logs_store(hass, entry).async_remove()

@@ -4,6 +4,8 @@ import asyncio
 from collections.abc import AsyncGenerator, Generator
 import json
 import logging
+import os
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -11,6 +13,7 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.components.datadog.const import DOMAIN
+from homeassistant.const import KEY_DATA_LOGGING
 from homeassistant.core import HomeAssistant
 
 from .common import MOCK_OPTIONS
@@ -158,3 +161,146 @@ async def test_agent_unreachable(hass: HomeAssistant) -> None:
     _LOGGER.warning("Nobody is listening")
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+_BACKFILL_LOGGER = "custom_components.flaky"
+_CURSOR_MS = 1767268800000  # 2026-01-01 12:00:00 UTC
+_CURRENT_LOG = """\
+2026-01-01 11:59:59.000+00:00 WARNING (MainThread) [custom_components.flaky] Already sent
+2026-01-01 12:00:01.500+00:00 WARNING (SyncWorker_0) [custom_components.flaky] Slow setup
+2026-01-01 12:00:02.000+00:00 ERROR (Thread-3 (_run)) [custom_components.flaky] Setup failed
+line two of the message
+Traceback (most recent call last):
+  File "flaky.py", line 1, in setup
+ValueError: bad value
+"""
+_PREVIOUS_LOG = """\
+2026-01-01 11:30:00.000+00:00 INFO (MainThread) [custom_components.flaky] Sent before the crash
+2026-01-01 12:00:00.250+00:00 CRITICAL (MainThread) [custom_components.flaky] Last words
+"""
+
+
+async def _received(listener: LogListener) -> list[dict[str, Any]]:
+    """Return the backfilled lines received until the listener goes quiet."""
+    lines = []
+    try:
+        while True:
+            async with asyncio.timeout(0.5):
+                line = await listener.lines.get()
+            if line.get("backfill"):
+                lines.append(line)
+    except TimeoutError:
+        return lines
+
+
+@pytest.fixture
+def log_files(hass: HomeAssistant, tmp_path: Path) -> Path:
+    """Point Home Assistant's log and crash dump at temporary files."""
+    hass.config.config_dir = str(tmp_path)
+    log_path = tmp_path / "home-assistant.log"
+    log_path.write_text(_CURRENT_LOG)
+    (tmp_path / "home-assistant.log.1").write_text(_PREVIOUS_LOG)
+    hass.data[KEY_DATA_LOGGING] = str(log_path)
+    return tmp_path
+
+
+async def _setup_logs(
+    hass: HomeAssistant, listener: LogListener, entry_id: str = "entry"
+) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=entry_id,
+        data={"host": "127.0.0.1", "port": 8125},
+        options={**MOCK_OPTIONS, "logs": True, "logs_port": listener.port},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    return entry
+
+
+@pytest.mark.usefixtures("log_files")
+async def test_backfill_first_run(hass: HomeAssistant, listener: LogListener) -> None:
+    """Test the first run sends this run's earlier records but not the last run's."""
+    entry = await _setup_logs(hass, listener)
+
+    lines = await _received(listener)
+
+    assert [line["message"] for line in lines] == [
+        "Already sent",
+        "Slow setup",
+        "Setup failed\nline two of the message",
+    ]
+    failed = lines[2]
+    assert failed["status"] == "error"
+    assert failed["backfill"] is True
+    assert failed["timestamp"] == _CURSOR_MS + 2000
+    assert failed["logger"] == {
+        "name": _BACKFILL_LOGGER,
+        "thread_name": "Thread-3 (_run)",
+    }
+    assert failed["error"]["stack"].endswith("ValueError: bad value")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_backfill_after_crash(
+    hass: HomeAssistant,
+    listener: LogListener,
+    log_files: Path,
+    hass_storage: dict[str, Any],
+) -> None:
+    """Test records and the crash dump after the last sent record are sent."""
+    hass_storage["datadog.entry.logs"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": "datadog.entry.logs",
+        "data": {"last_sent_ms": _CURSOR_MS},
+    }
+    fault = log_files / "home-assistant.log.fault"
+    fault.write_text("Fatal Python error: Segmentation fault\n")
+    os.utime(fault, (_CURSOR_MS / 1000 + 1, _CURSOR_MS / 1000 + 1))
+
+    entry = await _setup_logs(hass, listener)
+    lines = await _received(listener)
+
+    assert [(line["logger"]["name"], line["message"]) for line in lines] == [
+        (_BACKFILL_LOGGER, "Last words"),
+        ("faulthandler", "Home Assistant crashed"),
+        (_BACKFILL_LOGGER, "Slow setup"),
+        (_BACKFILL_LOGGER, "Setup failed\nline two of the message"),
+    ]
+    crash = lines[1]
+    assert crash["status"] == "critical"
+    assert crash["error"]["stack"] == "Fatal Python error: Segmentation fault"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("log_files")
+async def test_saves_last_sent(
+    hass: HomeAssistant, listener: LogListener, hass_storage: dict[str, Any]
+) -> None:
+    """Test the newest sent record is remembered for the next start."""
+    entry = await _setup_logs(hass, listener)
+    _LOGGER.warning("Live record")
+    live = await listener.next_from(_LOGGER.name)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+    assert (
+        hass_storage["datadog.entry.logs"]["data"]["last_sent_ms"]
+        >= (live["timestamp"])
+    )
+
+
+async def test_remove_entry_deletes_position(
+    hass: HomeAssistant, listener: LogListener, hass_storage: dict[str, Any]
+) -> None:
+    """Test removing the entry removes its stored position."""
+    entry = await _setup_logs(hass, listener)
+    _LOGGER.warning("Live record")
+    await listener.next_from(_LOGGER.name)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert "datadog.entry.logs" in hass_storage
+
+    await hass.config_entries.async_remove(entry.entry_id)
+
+    assert "datadog.entry.logs" not in hass_storage
