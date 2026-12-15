@@ -20,15 +20,20 @@ from .apm import DatadogApm, load_ddtrace
 from .const import (
     CONF_APM_PORT,
     CONF_ENV,
+    CONF_LOGS,
+    CONF_LOGS_PORT,
     CONF_PROFILING,
     CONF_RATE,
     CONF_TRACES,
     DEFAULT_APM_PORT,
     DEFAULT_ENV,
+    DEFAULT_LOGS,
+    DEFAULT_LOGS_PORT,
     DEFAULT_PROFILING,
     DEFAULT_TRACES,
     DOMAIN,
 )
+from .logs import DatadogLogForwarder
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,6 +122,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> N
             await hass.async_add_executor_job(apm.stop)
 
         entry.async_on_unload(_stop_apm)
+
+    if options.get(CONF_LOGS, DEFAULT_LOGS):
+        forwarder = DatadogLogForwarder(
+            host, options.get(CONF_LOGS_PORT, DEFAULT_LOGS_PORT)
+        )
+        forwarder.start()
+
+        async def _stop_logs() -> None:
+            await hass.async_add_executor_job(forwarder.stop)
+
+        entry.async_on_unload(_stop_logs)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> None:

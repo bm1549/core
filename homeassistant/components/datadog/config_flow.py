@@ -18,12 +18,16 @@ from . import DatadogConfigEntry
 from .const import (
     CONF_APM_PORT,
     CONF_ENV,
+    CONF_LOGS,
+    CONF_LOGS_PORT,
     CONF_PROFILING,
     CONF_RATE,
     CONF_TRACES,
     DEFAULT_APM_PORT,
     DEFAULT_ENV,
     DEFAULT_HOST,
+    DEFAULT_LOGS,
+    DEFAULT_LOGS_PORT,
     DEFAULT_PORT,
     DEFAULT_PREFIX,
     DEFAULT_PROFILING,
@@ -35,7 +39,9 @@ from .const import (
 _APM_DEFAULTS = {
     CONF_TRACES: DEFAULT_TRACES,
     CONF_PROFILING: DEFAULT_PROFILING,
+    CONF_LOGS: DEFAULT_LOGS,
     CONF_APM_PORT: DEFAULT_APM_PORT,
+    CONF_LOGS_PORT: DEFAULT_LOGS_PORT,
     CONF_ENV: DEFAULT_ENV,
 }
 
@@ -103,7 +109,9 @@ def _options_schema(current: dict[str, Any]) -> probatio.Schema:
             probatio.Required(CONF_RATE, default=current[CONF_RATE]): int,
             probatio.Required(CONF_TRACES, default=current[CONF_TRACES]): bool,
             probatio.Required(CONF_PROFILING, default=current[CONF_PROFILING]): bool,
+            probatio.Required(CONF_LOGS, default=current[CONF_LOGS]): bool,
             probatio.Required(CONF_APM_PORT, default=current[CONF_APM_PORT]): int,
+            probatio.Required(CONF_LOGS_PORT, default=current[CONF_LOGS_PORT]): int,
             probatio.Optional(CONF_ENV, default=current[CONF_ENV]): str,
         }
     )
