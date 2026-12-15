@@ -1,8 +1,10 @@
 """The tests for the Datadog component."""
 
+import socket
 from unittest import mock
 from unittest.mock import patch
 
+import pytest
 from pytest_homeassistant.common import EVENT_STATE_CHANGED, MockConfigEntry
 
 from homeassistant.components.datadog.const import (
@@ -227,3 +229,42 @@ async def test_state_changed_skips_unknown(hass: HomeAssistant) -> None:
         hass.bus.async_fire(EVENT_STATE_CHANGED, {"new_state": unknown_state})
         await hass.async_block_till_done()
         assert not mock_dogstatsd.gauge.called
+
+
+@pytest.mark.usefixtures("socket_enabled")
+@pytest.mark.parametrize(
+    ("options", "metrics"),
+    [
+        ({}, {b"hass.hass.sensor", b"hass.hass.sensor.temperature"}),
+        (
+            {"single_prefix": False},
+            {b"hass.hass.sensor", b"hass.hass.sensor.temperature"},
+        ),
+        ({"single_prefix": True}, {b"hass.sensor", b"hass.sensor.temperature"}),
+    ],
+)
+async def test_metric_names(
+    hass: HomeAssistant, options: dict[str, bool], metrics: set[bytes]
+) -> None:
+    """Test the metric names the agent receives, with and without single_prefix."""
+    agent = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    agent.bind(("127.0.0.1", 0))
+    agent.settimeout(5)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"host": "127.0.0.1", "port": agent.getsockname()[1]},
+        options={**MOCK_OPTIONS, **options},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    hass.states.async_set("sensor.foobar", "1", {"temperature": 5.0})
+    await hass.async_block_till_done()
+
+    received = {
+        (await hass.async_add_executor_job(agent.recv, 1024)).split(b":")[0]
+        for _ in metrics
+    }
+    agent.close()
+    assert received == metrics
+    assert await hass.config_entries.async_unload(entry.entry_id)
