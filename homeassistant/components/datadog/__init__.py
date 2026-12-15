@@ -16,7 +16,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv, state as state_helper
 
-from .const import CONF_RATE, DOMAIN
+from .const import CONF_RATE, CONF_SINGLE_PREFIX, DEFAULT_SINGLE_PREFIX, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,6 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> N
     port = data[CONF_PORT]
     prefix = options[CONF_PREFIX]
     sample_rate = options[CONF_RATE]
+    single_prefix = options.get(CONF_SINGLE_PREFIX, DEFAULT_SINGLE_PREFIX)
 
     statsd_client = DogStatsd(
         host=host, port=port, namespace=prefix, disable_telemetry=True
@@ -60,7 +61,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: DatadogConfigEntry) -> N
         if state is None or state.state == STATE_UNKNOWN:
             return
 
-        metric = f"{prefix}.{state.domain}"
+        # The client's namespace already adds the prefix. Repeating it here gave
+        # names like hass.hass.sensor, which are kept unless single_prefix is on
+        # so existing dashboards and monitors keep working.
+        metric = state.domain if single_prefix else f"{prefix}.{state.domain}"
         tags = [f"entity:{state.entity_id}"]
 
         for key, value in state.attributes.items():
