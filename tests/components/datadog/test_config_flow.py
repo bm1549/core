@@ -119,7 +119,7 @@ async def test_options_flow_cannot_connect(hass: HomeAssistant) -> None:
             result["flow_id"], user_input=MOCK_OPTIONS
         )
         assert result3["type"] is FlowResultType.CREATE_ENTRY
-        assert result3["data"] == MOCK_OPTIONS
+        assert result3["data"] == {**MOCK_OPTIONS, "single_prefix": False}
 
 
 async def test_options_flow(hass: HomeAssistant) -> None:
@@ -182,5 +182,20 @@ async def test_options_flow(hass: HomeAssistant) -> None:
         )
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
-        assert result["data"] == new_options
+        assert result["data"] == {**new_options, "single_prefix": False}
         mock_instance.increment.assert_called_once_with("connection_test")
+
+
+async def test_options_flow_single_prefix(hass: HomeAssistant) -> None:
+    """Test turning on the single metric prefix in the options flow."""
+    mock_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_DATA, options=MOCK_OPTIONS)
+    mock_entry.add_to_hass(hass)
+
+    with patch("homeassistant.components.datadog.config_flow.DogStatsd"):
+        result = await hass.config_entries.options.async_init(mock_entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input={**MOCK_OPTIONS, "single_prefix": True}
+        )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert mock_entry.options == {**MOCK_OPTIONS, "single_prefix": True}

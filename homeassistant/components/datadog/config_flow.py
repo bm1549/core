@@ -12,10 +12,12 @@ from homeassistant.core import HomeAssistant, callback
 from . import DatadogConfigEntry
 from .const import (
     CONF_RATE,
+    CONF_SINGLE_PREFIX,
     DEFAULT_HOST,
     DEFAULT_PORT,
     DEFAULT_PREFIX,
     DEFAULT_RATE,
+    DEFAULT_SINGLE_PREFIX,
     DOMAIN,
 )
 
@@ -103,6 +105,12 @@ class DatadogOptionsFlowHandler(OptionsFlow):
                                 CONF_RATE, data.get(CONF_RATE, DEFAULT_RATE)
                             ),
                         ): int,
+                        probatio.Required(
+                            CONF_SINGLE_PREFIX,
+                            default=options.get(
+                                CONF_SINGLE_PREFIX, DEFAULT_SINGLE_PREFIX
+                            ),
+                        ): bool,
                     }
                 ),
                 errors={},
@@ -117,6 +125,7 @@ class DatadogOptionsFlowHandler(OptionsFlow):
                 data={
                     CONF_PREFIX: user_input[CONF_PREFIX],
                     CONF_RATE: user_input[CONF_RATE],
+                    CONF_SINGLE_PREFIX: user_input[CONF_SINGLE_PREFIX],
                 }
             )
 
@@ -127,6 +136,10 @@ class DatadogOptionsFlowHandler(OptionsFlow):
                 {
                     probatio.Required(CONF_PREFIX, default=options[CONF_PREFIX]): str,
                     probatio.Required(CONF_RATE, default=options[CONF_RATE]): int,
+                    probatio.Required(
+                        CONF_SINGLE_PREFIX,
+                        default=options.get(CONF_SINGLE_PREFIX, DEFAULT_SINGLE_PREFIX),
+                    ): bool,
                 }
             ),
             errors=errors,
