@@ -5,19 +5,39 @@ from typing import Any, override
 from datadog import DogStatsd
 import probatio
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import (
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_PREFIX
 from homeassistant.core import HomeAssistant, callback
 
 from . import DatadogConfigEntry
 from .const import (
+    CONF_APM_PORT,
+    CONF_ENV,
+    CONF_PROFILING,
     CONF_RATE,
+    CONF_TRACES,
+    DEFAULT_APM_PORT,
+    DEFAULT_ENV,
     DEFAULT_HOST,
     DEFAULT_PORT,
     DEFAULT_PREFIX,
+    DEFAULT_PROFILING,
     DEFAULT_RATE,
+    DEFAULT_TRACES,
     DOMAIN,
 )
+
+_APM_DEFAULTS = {
+    CONF_TRACES: DEFAULT_TRACES,
+    CONF_PROFILING: DEFAULT_PROFILING,
+    CONF_APM_PORT: DEFAULT_APM_PORT,
+    CONF_ENV: DEFAULT_ENV,
+}
 
 
 class DatadogConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -75,61 +95,47 @@ class DatadogConfigFlow(ConfigFlow, domain=DOMAIN):
         return DatadogOptionsFlowHandler()
 
 
-class DatadogOptionsFlowHandler(OptionsFlow):
+def _options_schema(current: dict[str, Any]) -> probatio.Schema:
+    """Return the options schema with the current values as defaults."""
+    return probatio.Schema(
+        {
+            probatio.Required(CONF_PREFIX, default=current[CONF_PREFIX]): str,
+            probatio.Required(CONF_RATE, default=current[CONF_RATE]): int,
+            probatio.Required(CONF_TRACES, default=current[CONF_TRACES]): bool,
+            probatio.Required(CONF_PROFILING, default=current[CONF_PROFILING]): bool,
+            probatio.Required(CONF_APM_PORT, default=current[CONF_APM_PORT]): int,
+            probatio.Optional(CONF_ENV, default=current[CONF_ENV]): str,
+        }
+    )
+
+
+class DatadogOptionsFlowHandler(OptionsFlowWithReload):
     """Handle Datadog options."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage the Datadog options."""
-        errors: dict[str, str] = {}
         data = self.config_entry.data
-        options = self.config_entry.options
+        current = {
+            CONF_PREFIX: data.get(CONF_PREFIX, DEFAULT_PREFIX),
+            CONF_RATE: data.get(CONF_RATE, DEFAULT_RATE),
+            **_APM_DEFAULTS,
+            **self.config_entry.options,
+        }
 
         if user_input is None:
             return self.async_show_form(
-                step_id="init",
-                data_schema=probatio.Schema(
-                    {
-                        probatio.Required(
-                            CONF_PREFIX,
-                            default=options.get(
-                                CONF_PREFIX, data.get(CONF_PREFIX, DEFAULT_PREFIX)
-                            ),
-                        ): str,
-                        probatio.Required(
-                            CONF_RATE,
-                            default=options.get(
-                                CONF_RATE, data.get(CONF_RATE, DEFAULT_RATE)
-                            ),
-                        ): int,
-                    }
-                ),
-                errors={},
+                step_id="init", data_schema=_options_schema(current)
             )
 
-        success = await validate_datadog_connection(
-            self.hass,
-            {**data, **user_input},
-        )
-        if success:
-            return self.async_create_entry(
-                data={
-                    CONF_PREFIX: user_input[CONF_PREFIX],
-                    CONF_RATE: user_input[CONF_RATE],
-                }
-            )
+        if await validate_datadog_connection(self.hass, {**data, **user_input}):
+            return self.async_create_entry(data=user_input)
 
-        errors["base"] = "cannot_connect"
         return self.async_show_form(
             step_id="init",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(CONF_PREFIX, default=options[CONF_PREFIX]): str,
-                    probatio.Required(CONF_RATE, default=options[CONF_RATE]): int,
-                }
-            ),
-            errors=errors,
+            data_schema=_options_schema({**current, **user_input}),
+            errors={"base": "cannot_connect"},
         )
 
 

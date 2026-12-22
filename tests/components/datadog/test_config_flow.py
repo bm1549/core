@@ -9,7 +9,7 @@ from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
-from .common import MOCK_CONFIG, MOCK_DATA, MOCK_OPTIONS
+from .common import DEFAULT_APM_OPTIONS, MOCK_CONFIG, MOCK_DATA, MOCK_OPTIONS
 
 
 async def test_user_flow_success(hass: HomeAssistant) -> None:
@@ -119,7 +119,7 @@ async def test_options_flow_cannot_connect(hass: HomeAssistant) -> None:
             result["flow_id"], user_input=MOCK_OPTIONS
         )
         assert result3["type"] is FlowResultType.CREATE_ENTRY
-        assert result3["data"] == MOCK_OPTIONS
+        assert result3["data"] == {**MOCK_OPTIONS, **DEFAULT_APM_OPTIONS}
 
 
 async def test_options_flow(hass: HomeAssistant) -> None:
@@ -182,5 +182,34 @@ async def test_options_flow(hass: HomeAssistant) -> None:
         )
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
-        assert result["data"] == new_options
+        assert result["data"] == {**new_options, **DEFAULT_APM_OPTIONS}
         mock_instance.increment.assert_called_once_with("connection_test")
+
+
+async def test_options_flow_apm(hass: HomeAssistant) -> None:
+    """Test enabling traces and profiling in the options flow."""
+    mock_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_DATA, options=MOCK_OPTIONS)
+    mock_entry.add_to_hass(hass)
+    new_options = {
+        **MOCK_OPTIONS,
+        "traces": True,
+        "profiling": True,
+        "apm_port": 9126,
+        "env": "home",
+    }
+
+    with (
+        patch("homeassistant.components.datadog.config_flow.DogStatsd"),
+        patch(
+            "homeassistant.components.datadog.async_setup_entry", return_value=True
+        ) as mock_setup_entry,
+    ):
+        result = await hass.config_entries.options.async_init(mock_entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input=new_options
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert mock_entry.options == new_options
+    assert len(mock_setup_entry.mock_calls) == 1

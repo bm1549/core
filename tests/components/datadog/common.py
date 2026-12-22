@@ -14,6 +14,13 @@ MOCK_OPTIONS = {
 
 MOCK_CONFIG = {**MOCK_DATA, **MOCK_OPTIONS}
 
+DEFAULT_APM_OPTIONS = {
+    "traces": False,
+    "profiling": False,
+    "apm_port": 8126,
+    "env": "",
+}
+
 CONNECTION_TEST_METRIC = "connection_test"
 
 
